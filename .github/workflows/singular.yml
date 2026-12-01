@@ -1,0 +1,48 @@
+name: singular
+on:
+  workflow_dispatch:
+    inputs:
+      which:
+        description: 'File name part to run (e.g. smoke, germ_shared) or "all"'
+        default: 'smoke'
+      minutes:
+        description: 'Time limit per file in minutes (max 340)'
+        default: '5'
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      files: ${{ steps.mk.outputs.files }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: mk
+        run: |
+          mkdir -p work && unzip -o -q sing.zip -d work
+          if [ "${{ inputs.which }}" = "all" ]; then F=$(ls work/*.sing); else F=$(ls work/*${{ inputs.which }}*.sing); fi
+          echo "files=$(for f in $F; do basename $f; done | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+  run:
+    needs: list
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        file: ${{ fromJson(needs.list.outputs.files) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Singular
+        run: sudo apt-get update -q && sudo apt-get install -y -q singular time
+      - name: Run
+        run: |
+          mkdir -p work out && unzip -o -q sing.zip -d work
+          O=out/${{ matrix.file }}.txt
+          { echo "file: ${{ matrix.file }}"; echo "cores: $(nproc)"; free -h; } > $O
+          M=$(( ${{ inputs.minutes }} * 60 ))
+          { cat work/${{ matrix.file }}; echo; echo 'quit;'; } > job.sing
+          /usr/bin/time -v timeout $M Singular -q job.sing < /dev/null >> $O 2>&1; echo "exit code: $? (124 means time limit reached)" >> $O
+          tail -c 200000 $O > out/tail_${{ matrix.file }}.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.file }}
+          path: out/tail_${{ matrix.file }}.txt
